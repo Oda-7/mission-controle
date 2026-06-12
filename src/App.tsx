@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { 
   Plus, 
@@ -94,6 +94,19 @@ import {
 
 import { initAuth, googleSignIn, logout, getAccessToken } from './services/firebaseAuth';
 import type { User } from 'firebase/auth';
+
+function triggerXlsxDownload(buffer: ArrayBuffer | Buffer, filename: string) {
+  const bytes = buffer instanceof ArrayBuffer
+    ? new Uint8Array(buffer)
+    : new Uint8Array(buffer.buffer as ArrayBuffer, buffer.byteOffset, buffer.byteLength);
+  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 // --- STABLE SUB-COMPONENTS ---
 
@@ -1028,7 +1041,7 @@ LISTE DES COMMANDES :
   const [scheduledExportTime, setScheduledExportTime] = useState('18:00');
   const lastExportTimeRef = useRef<number>(Date.now());
   const lastScheduledExportDateRef = useRef<string>('');
-  const downloadFullExportRef = useRef<() => void>(() => {});
+  const downloadFullExportRef = useRef<() => Promise<void>>(async () => {});
 
   // Background interval for auto-export
   useEffect(() => {
@@ -2269,7 +2282,7 @@ LISTE DES COMMANDES :
     });
   };
 
-  const downloadFullExport = () => {
+  const downloadFullExport = async () => {
     try {
       // 1. Mission Data Sheet
       const missionHeaders = [
@@ -2314,8 +2327,8 @@ LISTE DES COMMANDES :
         ];
       });
 
-      const workbook = XLSX.utils.book_new();
-      
+      const workbook = new ExcelJS.Workbook();
+
       // 0. Metadata Sheet
       const metaHeaders = ['Clé de Contrôle', 'Valeur'];
       const metaData = [
@@ -2325,26 +2338,24 @@ LISTE DES COMMANDES :
         ['Heure d\'Export', new Date().toLocaleTimeString()],
         ['Généré par', 'Système AIS-MD-V3']
       ];
-      const metaSheet = XLSX.utils.aoa_to_sheet([metaHeaders, ...metaData]);
-      XLSX.utils.book_append_sheet(workbook, metaSheet, "Infos Export");
+      const metaSheet = workbook.addWorksheet("Infos Export");
+      metaSheet.addRows([metaHeaders, ...metaData]);
 
-      // Add Mission Sheet
-      const missionSheet = XLSX.utils.aoa_to_sheet([missionHeaders, ...missionData]);
-      XLSX.utils.book_append_sheet(workbook, missionSheet, "Production (Missions)");
-      
-      // Add Journal Sheet
-      const journalSheet = XLSX.utils.aoa_to_sheet([journalHeaders, ...journalData]);
-      XLSX.utils.book_append_sheet(workbook, journalSheet, "Performance (Journal)");
+      const missionSheet = workbook.addWorksheet("Production (Missions)");
+      missionSheet.addRows([missionHeaders, ...missionData]);
 
-      // Add Secondary Mission Sheet
-      const secondarySheet = XLSX.utils.aoa_to_sheet([secondaryHeaders, ...secondaryData]);
-      XLSX.utils.book_append_sheet(workbook, secondarySheet, "Missions Secondaires");
-      
+      const journalSheet = workbook.addWorksheet("Performance (Journal)");
+      journalSheet.addRows([journalHeaders, ...journalData]);
+
+      const secondarySheet = workbook.addWorksheet("Missions Secondaires");
+      secondarySheet.addRows([secondaryHeaders, ...secondaryData]);
+
       const now = new Date();
       const weekNum = getCurrentWeekNumber();
       const dateStr = now.toISOString().split('T')[0];
       const timeStr = `${now.getHours()}h${now.getMinutes().toString().padStart(2, '0')}`;
-      XLSX.writeFile(workbook, `Mission_Controle_Rapport_Global_S${weekNum}_${dateStr}_${timeStr}.xlsx`);
+      const buffer = await workbook.xlsx.writeBuffer();
+      triggerXlsxDownload(buffer, `Mission_Controle_Rapport_Global_S${weekNum}_${dateStr}_${timeStr}.xlsx`);
 
       setToast({ show: true, message: 'Rapport Global généré ! (Production + Performance)', type: 'task' });
       setTimeout(() => setToast(prev => ({ ...prev, show: false })), 3000);
@@ -2426,27 +2437,30 @@ LISTE DES COMMANDES :
     };
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
-        const data = new Uint8Array(event.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        
+        const buffer = event.target?.result as ArrayBuffer;
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(buffer);
+
+        const sheetNames = workbook.worksheets.map(ws => ws.name);
         let sheetName = "";
-        if (workbook.SheetNames.includes("Production (Missions)")) {
+        if (sheetNames.includes("Production (Missions)")) {
           sheetName = "Production (Missions)";
-        } else if (workbook.SheetNames.includes("Missions Production")) {
+        } else if (sheetNames.includes("Missions Production")) {
           sheetName = "Missions Production";
         } else {
-          sheetName = workbook.SheetNames[0]; // fallback
+          sheetName = sheetNames[0];
         }
-        
-        const worksheet = workbook.Sheets[sheetName];
+
+        const worksheet = workbook.getWorksheet(sheetName);
         if (!worksheet) {
           setToast({ show: true, message: 'Le fichier Excel est invalide ou vide.', type: 'alert' });
           return;
         }
 
-        const rows: any[] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+        const rows: any[][] = [];
+        worksheet.eachRow((row) => { rows.push((row.values as any[]).slice(1)); });
         
         if (rows.length <= 1) {
           setToast({ show: true, message: 'Aucune donnée trouvée dans le fichier Excel.', type: 'alert' });
@@ -2559,16 +2573,17 @@ LISTE DES COMMANDES :
         
         const newSecondaryMissions: SecondaryMission[] = [];
         let secondarySheetName = "";
-        if (workbook.SheetNames.includes("Missions Secondaires")) {
+        if (sheetNames.includes("Missions Secondaires")) {
           secondarySheetName = "Missions Secondaires";
-        } else if (workbook.SheetNames.includes("Missions secondaires")) {
+        } else if (sheetNames.includes("Missions secondaires")) {
           secondarySheetName = "Missions secondaires";
         }
-        
+
         if (secondarySheetName) {
-          const secondaryWorksheet = workbook.Sheets[secondarySheetName];
+          const secondaryWorksheet = workbook.getWorksheet(secondarySheetName);
           if (secondaryWorksheet) {
-            const secRows: any[] = XLSX.utils.sheet_to_json(secondaryWorksheet, { header: 1 });
+            const secRows: any[][] = [];
+            secondaryWorksheet.eachRow((row) => { secRows.push((row.values as any[]).slice(1)); });
             if (secRows.length > 1) {
               for (let i = 1; i < secRows.length; i++) {
                 const row = secRows[i];
@@ -5014,7 +5029,7 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
                               fontSize={11} 
                               fontWeight="black"
                               offset={8}
-                              formatter={(val: number) => val > 0 ? val : ''}
+                              formatter={(val: any) => Number(val) > 0 ? val : ''}
                             />
                             {statusData.map((entry, index) => (
                               <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} fillOpacity={0.8} />
@@ -6791,7 +6806,7 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
       setTimeout(() => setToast(prev => ({ ...prev, show: false })), 3000);
     };
 
-    const exportInventoryExcel = () => {
+    const exportInventoryExcel = async () => {
       try {
         const allCombos: { [key: string]: { product: string; color: string; pending: number; prepared: number; total: number } } = {};
         
@@ -6839,9 +6854,8 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
           m.info || '-'
         ]);
 
-        const workbook = XLSX.utils.book_new();
+        const workbook = new ExcelJS.Workbook();
 
-        // Metadata Sheet
         const metaHeaders = ['Indicateur', 'Valeur'];
         const metaData = [
           ['Fichier', 'Export Global Inventaire Multi-produits'],
@@ -6850,20 +6864,19 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
           ['Total en Attente', totalItemsToPrepare],
           ['Total Préparés', totalItemsPrepared]
         ];
-        const metaSheet = XLSX.utils.aoa_to_sheet([metaHeaders, ...metaData]);
-        XLSX.utils.book_append_sheet(workbook, metaSheet, "Infos Inventaire");
+        const metaSheet = workbook.addWorksheet("Infos Inventaire");
+        metaSheet.addRows([metaHeaders, ...metaData]);
 
-        // Synthèse Sheet
-        const synthesisSheet = XLSX.utils.aoa_to_sheet([synthesisHeaders, ...synthesisData]);
-        XLSX.utils.book_append_sheet(workbook, synthesisSheet, "Synthèse Inventaire");
+        const synthesisSheet = workbook.addWorksheet("Synthèse Inventaire");
+        synthesisSheet.addRows([synthesisHeaders, ...synthesisData]);
 
-        // Détails Sheet
-        const detailSheet = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailData]);
-        XLSX.utils.book_append_sheet(workbook, detailSheet, "Produits Détails");
+        const detailSheet = workbook.addWorksheet("Produits Détails");
+        detailSheet.addRows([detailHeaders, ...detailData]);
 
         const now = new Date();
         const dateStr = now.toISOString().split('T')[0];
-        XLSX.writeFile(workbook, `Inventaire_Global_Preparation_${dateStr}.xlsx`);
+        const buffer = await workbook.xlsx.writeBuffer();
+        triggerXlsxDownload(buffer, `Inventaire_Global_Preparation_${dateStr}.xlsx`);
 
         setToast({ show: true, message: 'Inventaire exporté avec succès !', type: 'task' });
         setTimeout(() => setToast(prev => ({ ...prev, show: false })), 3000);
@@ -6887,32 +6900,35 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
       const readAndParseFile = (file: File): Promise<void> => {
         return new Promise((resolve) => {
           const reader = new FileReader();
-          reader.onload = (event) => {
+          reader.onload = async (event) => {
             try {
-              const data = new Uint8Array(event.target?.result as ArrayBuffer);
-              const workbook = XLSX.read(data, { type: 'array' });
-              
+              const buffer = event.target?.result as ArrayBuffer;
+              const workbook = new ExcelJS.Workbook();
+              await workbook.xlsx.load(buffer);
+
+              const allSheetNames = workbook.worksheets.map(ws => ws.name);
+
               // Find the sheet to parse, skipping known metadata sheets
               let sheetName = "";
               const preferredSheets = ["Synthèse Inventaire", "Produits Détails", "Production (Missions)", "Missions Production", "Produits Details", "Details"];
               for (const pref of preferredSheets) {
-                if (workbook.SheetNames.includes(pref)) {
+                if (allSheetNames.includes(pref)) {
                   sheetName = pref;
                   break;
                 }
               }
               if (!sheetName) {
-                // Find first sheet that is not a known metadata sheet
-                sheetName = workbook.SheetNames.find(name => !["Infos Inventaire", "Infos Export", "Infos de sauvegarde"].includes(name)) || workbook.SheetNames[0];
+                sheetName = allSheetNames.find(name => !["Infos Inventaire", "Infos Export", "Infos de sauvegarde"].includes(name)) || allSheetNames[0];
               }
 
-              const worksheet = workbook.Sheets[sheetName];
+              const worksheet = workbook.getWorksheet(sheetName);
               if (!worksheet) {
                 resolve();
                 return;
               }
 
-              const rows: any[] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+              const rows: any[][] = [];
+              worksheet.eachRow((row) => { rows.push((row.values as any[]).slice(1)); });
               if (rows.length <= 1) {
                 resolve();
                 return;
@@ -10655,7 +10671,7 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
                   </div>
                 ) : (
                   sortConfigs.map((config, idx) => {
-                    const label = {
+                    const label = ({
                       missionNo: 'ID.MISSION',
                       product: 'NOM.PRODUIT',
                       deadline: 'DATE.ECHEANCE',
@@ -10666,7 +10682,7 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
                       univers: 'CAT.UNIVERS',
                       format: 'DIM.FORMAT',
                       color: 'VAR.COULEUR'
-                    }[config.key as any] || config.key;
+                    } as Record<string, string>)[config.key] || config.key;
 
                     return (
                       <div key={`${config.key}-${idx}`} className="flex items-center justify-between p-4 bg-black/40 border border-white/5 rounded group hover:border-accent/30 transition-all relative">
@@ -11420,7 +11436,7 @@ Veuillez générer un rapport synthétique avec 3 indicateurs clés (KPI) et une
                     <XAxis dataKey="name" stroke="#444" fontSize={8} tickLine={false} axisLine={false} tick={{ fill: '#888', fontWeight: 'bold' }} dy={10} />
                     <YAxis hide domain={[0, 'dataMax + 1']} />
                     <Bar dataKey="value" name="Missions" fill="#00FF94" radius={[4, 4, 0, 0]} barSize={40} isAnimationActive={false}>
-                      <LabelList dataKey="value" position="top" fill="#00FF94" fontSize={11} fontWeight="black" offset={8} formatter={(val: number) => val > 0 ? val : ''} />
+                      <LabelList dataKey="value" position="top" fill="#00FF94" fontSize={11} fontWeight="black" offset={8} formatter={(val: any) => Number(val) > 0 ? val : ''} />
                       {statusData.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} fillOpacity={0.8} />
                       ))}

@@ -1,20 +1,32 @@
+# Mission Contrôle
+
 <div align="center">
 <img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
 </div>
 
-# Run and deploy your AI Studio app
+Application de gestion de missions photographiques — suivi production, inventaire, journal de performance.
 
-This contains everything you need to run your app locally.
+## Lancer le projet
 
-View your app in AI Studio: https://ai.studio/apps/892ab1ef-6db8-4dd8-9b90-f985f5951079
+**Prérequis :** Node.js
 
-## Run Locally
+```bash
+npm install
+```
 
-**Prerequisites:**  Node.js
+Créer un fichier `.env` à la racine avec les clés nécessaires (voir `.env.example`), puis :
 
+```bash
+npm run dev
+```
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+L'app est accessible sur `http://localhost:3000`.
+
+---
+
+## Documentation
+
+| Document | Description |
+| --- | --- |
+| [Audit sécurité](docs/audit-securite.md) | Ce qui a été sécurisé et ce qui est à surveiller si l'app évolue |
+| [Migration Excel](docs/migration-xlsx-vers-exceljs.md) | Pourquoi la librairie Excel a été remplacée et ce que ça change |

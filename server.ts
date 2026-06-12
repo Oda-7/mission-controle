@@ -13,9 +13,11 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(cors());
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+
+  app.use(cors({ origin: appUrl }));
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
   // Google OAuth Client
   const oauth2Client = new google.auth.OAuth2(
@@ -54,10 +56,10 @@ async function startServer() {
           <body>
             <script>
               if (window.opener) {
-                window.opener.postMessage({ 
-                  type: 'GOOGLE_AUTH_SUCCESS', 
-                  tokens: ${JSON.stringify(tokens)} 
-                }, '*');
+                window.opener.postMessage({
+                  type: 'GOOGLE_AUTH_SUCCESS',
+                  tokens: ${JSON.stringify(tokens)}
+                }, '${appUrl}');
                 window.close();
               } else {
                 window.location.href = '/';
@@ -317,6 +319,7 @@ ${JSON.stringify(req.body.missions || [])}
         iteration++;
         const call = response.functionCalls[0];
         const { name, args } = call;
+        const safeArgs = (args ?? {}) as Record<string, unknown>;
         let functionResponse;
 
         if (req.body.googleToken) {
@@ -329,7 +332,7 @@ ${JSON.stringify(req.body.missions || [])}
               const resCall = (await calendar.events.list({
                 calendarId: 'primary',
                 timeMin: new Date().toISOString(),
-                maxResults: Number(args.maxResults || 10),
+                maxResults: Number(safeArgs.maxResults || 10),
                 singleEvents: true,
                 orderBy: 'startTime'
               })) as any;
@@ -338,13 +341,13 @@ ${JSON.stringify(req.body.missions || [])}
               const tasks = google.tasks({ version: 'v1', auth });
               const resCall = (await tasks.tasks.list({
                  tasklist: '@default',
-                 maxResults: Number(args.maxResults || 10)
+                 maxResults: Number(safeArgs.maxResults || 10)
               })) as any;
               functionResponse = resCall.data.items;
             } else if (name === 'search_drive') {
               const drive = google.drive({ version: 'v3', auth });
               const resCall = (await drive.files.list({
-                q: String(args.query),
+                q: String(safeArgs.query),
                 pageSize: 10,
                 fields: 'files(id, name, webViewLink, mimeType)'
               })) as any;
@@ -354,9 +357,9 @@ ${JSON.stringify(req.body.missions || [])}
               const resCall = (await tasks.tasks.insert({
                 tasklist: '@default',
                 requestBody: {
-                  title: String(args.title),
-                  notes: args.notes ? String(args.notes) : undefined,
-                  ...(args.due && { due: new Date(String(args.due)).toISOString() })
+                  title: String(safeArgs.title),
+                  notes: safeArgs.notes ? String(safeArgs.notes) : undefined,
+                  ...(safeArgs.due ? { due: new Date(String(safeArgs.due)).toISOString() } : {})
                 }
               })) as any;
               functionResponse = { status: 'success', task: resCall.data };
@@ -365,10 +368,10 @@ ${JSON.stringify(req.body.missions || [])}
               const resCall = (await calendar.events.insert({
                 calendarId: 'primary',
                 requestBody: {
-                  summary: String(args.summary),
-                  description: args.description ? String(args.description) : undefined,
-                  start: { date: String(args.date) },
-                  end: { date: String(args.date) }
+                  summary: String(safeArgs.summary),
+                  description: safeArgs.description ? String(safeArgs.description) : undefined,
+                  start: { date: String(safeArgs.date) },
+                  end: { date: String(safeArgs.date) }
                 }
               })) as any;
               functionResponse = { status: 'success', eventLink: resCall.data.htmlLink };
